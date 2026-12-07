@@ -20,69 +20,43 @@ import { motion, AnimatePresence } from 'motion/react';
 import Image from 'next/image';
 import { db } from '@/lib/firebase';
 import { doc, setDoc, getDoc, collection, getDocs, deleteDoc } from 'firebase/firestore';
-import { Share2, ExternalLink, Copy, List as ListIcon, Trash2 as TrashIcon } from 'lucide-react';
+import { Share2, ExternalLink, Copy, List as ListIcon, Trash2 as TrashIcon, Pencil, FilePlus2 } from 'lucide-react';
+import AuthGate, { getAuthHeader, SignOutButton } from '@/components/AuthGate';
+import { fitSheetsToPage, resetSheetsFit } from '@/lib/print-fit';
+import { DEFAULT_SHEET, isHttpUrl, normalizeSheet, type StoredFicha, type TechnicalSheet } from '@/lib/sheet';
 
+// --- Utilidades ---
 
+/** Lee una imagen, la reduce (sin agrandarla) y la devuelve como JPEG base64. */
+const resizeImage = (file: File, maxWidth: number, quality: number): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onerror = () => reject(new Error('El archivo no es una imagen válida'));
+      img.onload = () => {
+        const scale = Math.min(1, maxWidth / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return reject(new Error('Tu navegador no pudo procesar la imagen'));
+        // Fondo blanco: evita fondos negros al convertir PNG con transparencia a JPEG
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
 
-// --- Constants & Types ---
-
-interface Characteristic {
-  label: string;
-  value: string;
-}
-
-interface TechnicalSheet {
-  codigo: string;
-  nombre: string;
-  presentacion: string;
-  brandName?: string;
-  descripcion_tecnica: string;
-  caracteristicas: Characteristic[];
-  catalogoUrl: string;
-  pagina2: {
-    tabla_comparativa: { producto: string; propiedad: string; valor: string }[];
-    aplicaciones_industriales: string[];
-    detalles_proceso: string;
-  };
-  pagina3: {
-    recursos: { titulo: string; url: string; tipo: 'video' | 'link' }[];
-    observaciones: string;
-    contacto_comercial: string;
-  };
-}
-
-const DEFAULT_SHEET: TechnicalSheet = {
-  codigo: "AU9010R",
-  nombre: "TEFLÓN POROSO 0.10MM1000MM30M",
-  presentacion: "Pliego",
-  brandName: "",
-  descripcion_tecnica: "Pliego de teflón poroso de 0.10mm, sin adhesivo, ideal para aplicaciones que requieren permeabilidad y antiadherencia. Este tejido combina fibra de vidrio con un menor contenido de recubrimiento de PTFE.",
-  caracteristicas: [
-    { label: "Ancho estándar", value: "1000 mm" },
-    { label: "Espesor del soporte", value: "0.10 mm" },
-    { label: "Peso del soporte", value: "140 g/m²" },
-    { label: "Rango de Temperatura", value: "-73 a +260 °C" }
-  ],
-  catalogoUrl: "https://andexport.cl/catalogo-general",
-  pagina2: {
-    tabla_comparativa: [
-      { producto: "AU9010R (Poroso)", propiedad: "Flujo de aire", valor: "20-60 cfm" },
-      { producto: "Premium PTFE", propiedad: "Flujo de aire", valor: "Nulo" }
-    ],
-    aplicaciones_industriales: ["Industria Aeroespacial", "Sellado Térmico", "Moldeo de Elastómeros"],
-    detalles_proceso: "Ideal para procesos de secado y curado bajo presión donde se requiere paso de aire."
-  },
-  pagina3: {
-    recursos: [
-      { titulo: "Catálogo del Proveedor", url: "No Disponible", tipo: "link" },
-      { titulo: "Catálogo Andexport", url: "https://andexport.cl/catalogo", tipo: "link" },
-      { titulo: "Video de Producto o Marca", url: "No Disponible", tipo: "video" },
-      { titulo: "Sitio Web Andexport", url: "https://www.andexport.com", tipo: "link" }
-    ],
-    observaciones: "Es obligatorio conectar el conductor de tierra para prevenir descargas eléctricas. No exceder el voltaje nominal indicado en la placa técnica. Asegurar un ajuste mecánico firme sobre la boquilla para evitar sobrecalentamientos por falta de contacto.",
-    contacto_comercial: "Comunícate con nosotros\nNuestra central +56 2 2495 5100\ninfo@andexport.com"
-  }
-};
+const slugify = (text: string) => text.toString().toLowerCase().trim()
+  .replace(/\s+/g, '-')
+  .replace(/[^\w\-]+/g, '')
+  .replace(/\-\-+/g, '-');
 
 interface UploadedFileItem {
   id: string;
@@ -157,7 +131,7 @@ const processPdfFile = async (file: File): Promise<{ text: string; pagesAsImages
 
 // --- Main Component ---
 
-export default function AndexportGenerator() {
+function AndexportGenerator({ userEmail, onSignOut }: { userEmail: string; onSignOut: () => void }) {
   const [sheet, setSheet] = useState<TechnicalSheet>(DEFAULT_SHEET);
   const [loading, setLoading] = useState(false);
   const [inputText, setInputText] = useState("");
@@ -181,6 +155,7 @@ export default function AndexportGenerator() {
   const [isUploading, setIsUploading] = useState<boolean[]>([false, false, false, false, false, false]);
   const [isSaving, setIsSaving] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
   
   const [showRepoModal, setShowRepoModal] = useState(false);
@@ -191,13 +166,16 @@ export default function AndexportGenerator() {
     setLoadingRepo(true);
     setShowRepoModal(true);
     try {
-      const q = collection(db, "fichas");
-      const querySnapshot = await getDocs(q);
-      const docs = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() }));
-      setFichasRepo(docs.sort((a: any, b: any) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()));
-    } catch (err) {
+      const querySnapshot = await getDocs(collection(db, "fichas"));
+      const docs = querySnapshot.docs.map(d => ({ id: d.id, ...d.data() })) as any[];
+      const time = (f: any) => { const t = new Date(f.updatedAt).getTime(); return Number.isNaN(t) ? 0 : t; };
+      setFichasRepo(docs.sort((a, b) => time(b) - time(a)));
+    } catch (err: any) {
       console.error(err);
-      alert("Error al cargar repositorio");
+      alert(err?.code === 'permission-denied'
+        ? "Tu cuenta no tiene permiso para ver el repositorio."
+        : "Error al cargar repositorio");
+      setShowRepoModal(false);
     } finally {
       setLoadingRepo(false);
     }
@@ -208,10 +186,42 @@ export default function AndexportGenerator() {
     try {
       await deleteDoc(doc(db, "fichas", id));
       setFichasRepo(prev => prev.filter(f => f.id !== id));
+      if (editingId === id) setEditingId(null);
     } catch (err) {
       console.error(err);
       alert("Error al eliminar la ficha");
     }
+  };
+
+  const isDirty = () =>
+    JSON.stringify(sheet) !== JSON.stringify(DEFAULT_SHEET) || productPhotos.some(Boolean) || !!specTablePhoto || !!brandLogo;
+
+  // Reabre una ficha guardada en el editor
+  const editFicha = (ficha: StoredFicha & { id: string }) => {
+    if (isDirty() && !window.confirm("Hay cambios sin guardar en el editor. ¿Reemplazarlos por la ficha seleccionada?")) return;
+    const photos: (string | null)[] = [null, null, null, null, null, null];
+    (ficha.productPhotos || []).slice(0, 6).forEach((p, i) => { photos[i] = p || null; });
+    setSheet(normalizeSheet(ficha, DEFAULT_SHEET));
+    setProductPhotos(photos);
+    setSpecTablePhoto(ficha.specTablePhoto || null);
+    setBrandLogo(ficha.brandLogo || null);
+    setFiles([]);
+    setInputText(""); setInputUrl(""); setInputCatalogUrl("");
+    setEditingId(ficha.id);
+    setShareUrl(`${window.location.origin}/ver/${ficha.id}`);
+    setShowRepoModal(false);
+  };
+
+  const newFicha = () => {
+    if (isDirty() && !window.confirm("Hay cambios sin guardar. ¿Empezar una ficha nueva de todas formas?")) return;
+    setSheet(DEFAULT_SHEET);
+    setProductPhotos([null, null, null, null, null, null]);
+    setSpecTablePhoto(null);
+    setBrandLogo(null);
+    setFiles([]);
+    setInputText(""); setInputUrl(""); setInputCatalogUrl("");
+    setEditingId(null);
+    setShareUrl(null);
   };
 
   useEffect(() => {
@@ -223,57 +233,30 @@ export default function AndexportGenerator() {
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>, index: number) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const img = new (window as any).Image();
-      img.src = reader.result;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 800; // Reduced for safety
-        const scaleSize = MAX_WIDTH / img.width;
-        canvas.width = MAX_WIDTH;
-        canvas.height = img.height * scaleSize;
-
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        
-        // Quality 0.5 for maximum safety with 4 photos
-        const compressedBase64 = canvas.toDataURL('image/jpeg', 0.5);
-        
-        const newPhotos = [...productPhotos];
-        newPhotos[index] = compressedBase64;
-        setProductPhotos(newPhotos);
-        
-        const newUploading = [...isUploading];
-        newUploading[index] = false;
-        setIsUploading(newUploading);
-      };
-    };
-    reader.readAsDataURL(file);
+    setIsUploading(prev => prev.map((v, i) => (i === index ? true : v)));
+    try {
+      const compressed = await resizeImage(file, 800, 0.6);
+      setProductPhotos(prev => prev.map((p, i) => (i === index ? compressed : p)));
+    } catch (err: any) {
+      alert(err?.message || 'No se pudo cargar la imagen');
+    } finally {
+      setIsUploading(prev => prev.map((v, i) => (i === index ? false : v)));
+      e.target.value = '';
+    }
   };
 
   const handleBrandUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingBrand(true);
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const img = new (window as any).Image();
-      img.src = reader.result;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 400;
-        const scaleSize = MAX_WIDTH / img.width;
-        canvas.width = MAX_WIDTH;
-        canvas.height = img.height * scaleSize;
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        setBrandLogo(canvas.toDataURL('image/jpeg', 0.8));
-        setIsUploadingBrand(false);
-      };
-    };
-    reader.readAsDataURL(file);
+    try {
+      setBrandLogo(await resizeImage(file, 400, 0.85));
+    } catch (err: any) {
+      alert(err?.message || 'No se pudo cargar el logo');
+    } finally {
+      setIsUploadingBrand(false);
+      e.target.value = '';
+    }
   };
 
   const removePhoto = (index: number) => {
@@ -290,26 +273,14 @@ export default function AndexportGenerator() {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsUploadingSpec(true);
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const img = new (window as any).Image();
-      img.src = reader.result;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 1200;
-        const scaleSize = MAX_WIDTH / img.width;
-        canvas.width = MAX_WIDTH;
-        canvas.height = img.height * scaleSize;
-
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        
-        const compressedBase64 = canvas.toDataURL('image/jpeg', 0.6);
-        setSpecTablePhoto(compressedBase64);
-        setIsUploadingSpec(false);
-      };
-    };
-    reader.readAsDataURL(file);
+    try {
+      setSpecTablePhoto(await resizeImage(file, 1200, 0.65));
+    } catch (err: any) {
+      alert(err?.message || 'No se pudo cargar la tabla');
+    } finally {
+      setIsUploadingSpec(false);
+      e.target.value = '';
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -317,33 +288,22 @@ export default function AndexportGenerator() {
     if (!uploadedFiles) return;
 
     for (const file of Array.from(uploadedFiles)) {
-      const fileId = Math.random().toString(36).substr(2, 9);
+      const fileId = Math.random().toString(36).slice(2, 11);
 
       if (file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        reader.onloadend = () => {
-          const img = new (window as any).Image();
-          img.src = reader.result as string;
-          img.onload = () => {
-            const canvas = document.createElement('canvas');
-            const MAX_WIDTH = 1200;
-            const scaleSize = Math.min(1, MAX_WIDTH / img.width);
-            canvas.width = img.width * scaleSize;
-            canvas.height = img.height * scaleSize;
-            const ctx = canvas.getContext('2d');
-            ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const compressed = canvas.toDataURL('image/jpeg', 0.6);
-            setFiles(prev => [...prev, {
-              id: fileId,
-              name: file.name,
-              type: 'image/jpeg',
-              size: file.size,
-              base64: compressed.split(',')[1],
-              status: 'ready'
-            }]);
-          };
-        };
-        reader.readAsDataURL(file);
+        try {
+          const compressed = await resizeImage(file, 1200, 0.6);
+          setFiles(prev => [...prev, {
+            id: fileId,
+            name: file.name,
+            type: 'image/jpeg',
+            size: file.size,
+            base64: compressed.split(',')[1],
+            status: 'ready'
+          }]);
+        } catch (err: any) {
+          alert(`${file.name}: ${err?.message || 'no se pudo cargar'}`);
+        }
       } else if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
         setFiles(prev => [...prev, {
           id: fileId,
@@ -408,7 +368,7 @@ export default function AndexportGenerator() {
     try {
       const response = await fetch('/api/generate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(await getAuthHeader()) },
         body: JSON.stringify(payload)
       });
 
@@ -427,7 +387,9 @@ export default function AndexportGenerator() {
         throw new Error(data.error || `Error del servidor (${response.status})`);
       }
 
-      setSheet(data);
+      // Conserva el código escrito a mano si la IA no pudo extraer uno
+      const generated = normalizeSheet(data);
+      setSheet(prev => ({ ...generated, codigo: generated.codigo || prev.codigo, brandName: generated.brandName || prev.brandName }));
     } catch (error: any) {
       console.error("Error al generar la ficha:", error);
       alert(`Error en generación: ${error?.message || "Ocurrió un error inesperado al conectar con Gemini."}`);
@@ -437,44 +399,61 @@ export default function AndexportGenerator() {
   };
 
   const saveToFirestore = async () => {
+    if (isSaving) return;
+    if (!sheet.codigo?.trim() && !editingId) {
+      alert("Escribe el Código Interno antes de guardar: se usa para crear el link de la ficha.");
+      return;
+    }
+
+    const docId = editingId || slugify(sheet.codigo);
+    if (!docId) {
+      alert("El Código Interno no es válido para crear un link. Usa letras o números.");
+      return;
+    }
+
+    const payload: StoredFicha = {
+      ...sheet,
+      brandName: sheet.brandName || '',
+      productPhotos: productPhotos.map(p => p || null),
+      specTablePhoto: specTablePhoto || null,
+      brandLogo: brandLogo || null,
+      updatedAt: new Date().toISOString(),
+      updatedBy: userEmail
+    };
+
+    // Firestore admite hasta 1 MB por documento
+    const approxBytes = new Blob([JSON.stringify(payload)]).size;
+    if (approxBytes > 950_000) {
+      alert(`La ficha pesa ${(approxBytes / 1024 / 1024).toFixed(2)} MB y supera el límite de 1 MB. Quita alguna foto de la galería o usa imágenes más livianas.`);
+      return;
+    }
+
     setIsSaving(true);
-    let isTimeout = false;
-    const timeoutId = setTimeout(() => {
-      isTimeout = true;
-      setIsSaving(false);
-      alert("⚠️ La conexión con Firebase tardó más de lo esperado. Revisa la conexión o la configuración de Firebase.");
-    }, 15000);
-
     try {
-      const slugify = (text: string) => text.toString().toLowerCase().trim()
-        .replace(/\s+/g, '-')
-        .replace(/[^\w\-]+/g, '')
-        .replace(/\-\-+/g, '-');
-
-      const docId = sheet.codigo ? slugify(sheet.codigo) : `ficha-${Date.now()}`;
-      const docRef = doc(db, "fichas", docId);
-      
-      await setDoc(docRef, {
-        ...sheet,
-        productPhotos: productPhotos.map(p => p || null),
-        specTablePhoto: specTablePhoto || null,
-        brandLogo: brandLogo || null,
-        updatedAt: new Date().toISOString()
-      });
-      
-      clearTimeout(timeoutId);
-      if (!isTimeout) {
-        console.log("Documento guardado con éxito:", docId);
-        const url = `${window.location.origin}/ver/${docId}`;
-        setShareUrl(url);
-        setIsSaving(false);
-        setShowShareModal(true);
+      // Si es una ficha nueva y ya existe una con ese código, pedir confirmación antes de reemplazarla
+      if (!editingId) {
+        const existing = await getDoc(doc(db, "fichas", docId));
+        if (existing.exists()) {
+          const ok = window.confirm(`Ya existe una ficha con el código "${sheet.codigo}". ¿Quieres reemplazarla con esta versión?`);
+          if (!ok) { setIsSaving(false); return; }
+        }
       }
+
+      await Promise.race([
+        setDoc(doc(db, "fichas", docId), payload),
+        new Promise((_, reject) => setTimeout(() => reject(Object.assign(new Error("La conexión con Firebase tardó más de lo esperado. Revisa tu internet y vuelve a intentar."), { code: 'timeout' })), 20000))
+      ]);
+
+      setEditingId(docId);
+      setShareUrl(`${window.location.origin}/ver/${docId}`);
+      setShowShareModal(true);
     } catch (error: any) {
-      clearTimeout(timeoutId);
       console.error("Error saving to Firestore:", error);
+      alert(error?.code === 'permission-denied'
+        ? "Tu cuenta no tiene permiso para guardar fichas."
+        : "Error al guardar en Firebase: " + (error?.message || "Problema de conexión"));
+    } finally {
       setIsSaving(false);
-      alert("Error al guardar en Firebase: " + (error?.message || "Problema de conexión"));
     }
   };
 
@@ -482,19 +461,24 @@ export default function AndexportGenerator() {
 
   const handleExportPDF = () => {
     if (isPrinting) return;
+    const sheets = document.querySelectorAll<HTMLElement>('.a4-sheet');
+    if (sheets.length === 0) {
+      alert('No hay hojas para exportar');
+      return;
+    }
     setIsPrinting(true);
 
-    try {
-      const sheets = document.querySelectorAll<HTMLElement>('.a4-sheet');
-      if (sheets.length === 0) {
-        alert('No hay hojas para exportar');
-        return;
-      }
-
-      window.print();
-    } finally {
+    // Ajusta cada hoja a una página A4 (reduce el contenido solo si se pasa del alto)
+    fitSheetsToPage();
+    const restore = () => {
+      resetSheetsFit();
       setIsPrinting(false);
-    }
+      window.removeEventListener('afterprint', restore);
+    };
+    window.addEventListener('afterprint', restore);
+    setTimeout(restore, 120000); // respaldo por si el navegador no avisa al terminar
+    // Pequeña espera para que el navegador aplique el ajuste antes de abrir la impresión
+    setTimeout(() => window.print(), 150);
   };
 
   return (
@@ -511,6 +495,17 @@ export default function AndexportGenerator() {
                 <p className="text-[10px] text-slate-400 font-bold uppercase tracking-[0.2em] mt-1 pl-0.5">Control de Generación</p>
              </div>
           </div>
+          <div className="mt-4 pt-4 border-t border-slate-100">
+            <SignOutButton email={userEmail} onClick={onSignOut} />
+          </div>
+          {editingId && (
+            <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-3">
+              <span className="text-[11px] font-bold text-amber-800 truncate">Editando: {editingId}</span>
+              <button onClick={newFicha} className="text-[10px] font-black text-amber-800 hover:text-black uppercase tracking-wider flex items-center gap-1 shrink-0">
+                <FilePlus2 className="w-3.5 h-3.5" /> Nueva
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="space-y-8">
@@ -898,7 +893,7 @@ export default function AndexportGenerator() {
                         className="text-[8px] font-black text-slate-400 uppercase tracking-tight mb-0.5 bg-transparent outline-none border-none focus:ring-0" 
                         value={char.label}
                         onChange={(e) => {
-                          const n = [...sheet.caracteristicas]; n[i].label = e.target.value; setSheet(p=>({...p, caracteristicas:n}))
+                          const v = e.target.value; setSheet(p=>({...p, caracteristicas: p.caracteristicas.map((c, k) => k === i ? { ...c, label: v } : c)}))
                         }}
                       />
                       <textarea 
@@ -916,7 +911,7 @@ export default function AndexportGenerator() {
                         }}
                         value={char.value}
                         onChange={(e) => {
-                          const n = [...sheet.caracteristicas]; n[i].value = e.target.value; setSheet(p=>({...p, caracteristicas:n}))
+                          const v = e.target.value; setSheet(p=>({...p, caracteristicas: p.caracteristicas.map((c, k) => k === i ? { ...c, value: v } : c)}))
                         }}
                       />
                     </div>
@@ -974,7 +969,7 @@ export default function AndexportGenerator() {
                             onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = e.currentTarget.scrollHeight + 'px'; }}
                             ref={(el) => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }}
                             value={row.producto} 
-                            onChange={e=>{const n=[...sheet.pagina2.tabla_comparativa]; n[i].producto=e.target.value; setSheet(p=>({...p, pagina2:{...p.pagina2, tabla_comparativa:n}}))}} 
+                            onChange={e=>{const v=e.target.value; setSheet(p=>({...p, pagina2:{...p.pagina2, tabla_comparativa: p.pagina2.tabla_comparativa.map((r, k) => k === i ? { ...r, producto: v } : r)}}))}} 
                           />
                         </td>
                         <td className="p-1.5 border border-slate-200 text-slate-500 uppercase align-top">
@@ -984,7 +979,7 @@ export default function AndexportGenerator() {
                             onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = e.currentTarget.scrollHeight + 'px'; }}
                             ref={(el) => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }}
                             value={row.propiedad} 
-                            onChange={e=>{const n=[...sheet.pagina2.tabla_comparativa]; n[i].propiedad=e.target.value; setSheet(p=>({...p, pagina2:{...p.pagina2, tabla_comparativa:n}}))}} 
+                            onChange={e=>{const v=e.target.value; setSheet(p=>({...p, pagina2:{...p.pagina2, tabla_comparativa: p.pagina2.tabla_comparativa.map((r, k) => k === i ? { ...r, propiedad: v } : r)}}))}} 
                           />
                         </td>
                         <td className="p-1.5 border border-slate-200 font-mono text-[#c41e24] font-bold align-top">
@@ -994,7 +989,7 @@ export default function AndexportGenerator() {
                             onInput={(e) => { e.currentTarget.style.height = 'auto'; e.currentTarget.style.height = e.currentTarget.scrollHeight + 'px'; }}
                             ref={(el) => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }}
                             value={row.valor} 
-                            onChange={e=>{const n=[...sheet.pagina2.tabla_comparativa]; n[i].valor=e.target.value; setSheet(p=>({...p, pagina2:{...p.pagina2, tabla_comparativa:n}}))}} 
+                            onChange={e=>{const v=e.target.value; setSheet(p=>({...p, pagina2:{...p.pagina2, tabla_comparativa: p.pagina2.tabla_comparativa.map((r, k) => k === i ? { ...r, valor: v } : r)}}))}} 
                           />
                         </td>
                       </tr>
@@ -1064,11 +1059,11 @@ export default function AndexportGenerator() {
                   <div className="h-[2px] flex-1 bg-slate-100"></div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
-                   {sheet.pagina3.recursos.map((res, i) => (
-                     <a 
-                      href={res.url} 
-                      target="_blank" 
-                      rel="noopener noreferrer" 
+                   {sheet.pagina3.recursos.map((res, i) => {
+                     const Tag: any = isHttpUrl(res.url) ? 'a' : 'div';
+                     return (
+                     <Tag 
+                      {...(isHttpUrl(res.url) ? { href: res.url, target: '_blank', rel: 'noopener noreferrer' } : {})}
                       key={i} 
                       className="flex items-start gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200 hover:border-[#c41e24] transition-all cursor-pointer group/link"
                      >
@@ -1079,12 +1074,11 @@ export default function AndexportGenerator() {
                           <h4 className="text-[11px] font-black text-slate-800 uppercase mb-0.5">{res.titulo}</h4>
                           <p className="text-[9px] text-slate-400 font-mono truncate w-full">{res.url}</p>
                         </div>
-                     </a>
-                   ))}
+                     </Tag>
+                     );
+                   })}
                    <a 
-                    href={sheet.catalogoUrl || "#"} 
-                    target="_blank" 
-                    rel="noopener noreferrer" 
+                    {...(isHttpUrl(sheet.catalogoUrl) ? { href: sheet.catalogoUrl, target: '_blank', rel: 'noopener noreferrer' } : {})}
                     className="flex items-start gap-3 p-4 bg-[#c41e24] rounded-xl text-white shadow-lg shadow-red-900/10 hover:bg-[#a81a1f] transition-all"
                    >
                       <div className="bg-white p-2 rounded-lg shadow-sm">
@@ -1163,7 +1157,7 @@ export default function AndexportGenerator() {
                   className="flex-1 flex items-center justify-center p-4 border-2 border-dashed border-slate-100 rounded-3xl cursor-zoom-in hover:border-[#c41e24] transition-all bg-slate-50/30"
                   onClick={() => setSelectedImage(photo)}
                 >
-                  <img src={photo} alt={`Detalle ${idx}`} className="max-w-full max-h-full object-contain rounded-xl" />
+                  <img src={photo} alt={`Detalle ${idx}`} className="sheet-photo max-w-full max-h-full object-contain rounded-xl" />
                 </div>
                 <footer className="mt-10 pt-8 border-t border-slate-100 flex justify-between text-[9px] text-slate-400 font-bold uppercase tracking-widest">
                   <span>Aeropuerto Norte 9627. Parque de Negocios ENEA. Pudahuel. Santiago - Chile.</span>
@@ -1186,7 +1180,7 @@ export default function AndexportGenerator() {
                 className="flex-1 flex items-center justify-center p-4 border-2 border-dashed border-slate-100 rounded-3xl cursor-zoom-in hover:border-[#c41e24] transition-all bg-slate-50/30"
                 onClick={() => setSelectedImage(specTablePhoto)}
               >
-                <img src={specTablePhoto} alt="Tabla de Especificaciones" className="max-w-full max-h-full object-contain rounded-xl" />
+                <img src={specTablePhoto} alt="Tabla de Especificaciones" className="sheet-photo max-w-full max-h-full object-contain rounded-xl" />
               </div>
               <footer className="mt-10 pt-8 border-t border-slate-100 flex justify-between text-[9px] text-slate-400 font-bold uppercase tracking-widest">
                 <span>Aeropuerto Norte 9627. Parque de Negocios ENEA. Pudahuel. Santiago - Chile.</span>
@@ -1342,9 +1336,16 @@ export default function AndexportGenerator() {
                           <div className="mb-4">
                             <span className="text-[9px] font-black px-2 py-1 bg-red-50 text-[#c41e24] rounded uppercase tracking-wider mb-2 inline-block border border-red-100">{ficha.codigo}</span>
                             <h3 className="font-bold text-slate-800 text-sm leading-tight line-clamp-2">{ficha.nombre}</h3>
-                            <p className="text-[10px] text-slate-400 font-medium mt-1 truncate">{new Date(ficha.updatedAt).toLocaleDateString()}</p>
+                            <p className="text-[10px] text-slate-400 font-medium mt-1 truncate">{ficha.updatedAt ? new Date(ficha.updatedAt).toLocaleDateString() : ''}</p>
                           </div>
                           <div className="flex gap-2 mt-auto">
+                            <button
+                              onClick={() => editFicha(ficha)}
+                              className="px-3 py-2 bg-[#c41e24] hover:bg-[#a81a1f] text-white text-[10px] font-bold rounded-xl flex items-center justify-center gap-1.5 transition-all uppercase tracking-wider shadow-sm"
+                              title="Abrir en el editor"
+                            >
+                              <Pencil className="w-3 h-3" /> Editar
+                            </button>
                             <a 
                               href={url}
                               target="_blank"
@@ -1392,108 +1393,15 @@ export default function AndexportGenerator() {
             margin-bottom: 2rem;
           }
         }
-
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 0;
-          }
-
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            background: white !important;
-            height: auto !important;
-            overflow: visible !important;
-          }
-
-          /* Force backgrounds and colors even if user has it unchecked in some browsers */
-          * {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            color-adjust: exact !important;
-          }
-
-          /* Hide all UI elements */
-          .no-print, 
-          aside, 
-          button, 
-          .animate-pulse,
-          .border-r {
-            display: none !important;
-            visibility: hidden !important;
-          }
-
-          /* The root container should not be flex in print */
-          div.min-h-screen {
-            display: block !important;
-            height: auto !important;
-            min-height: 0 !important;
-            background: white !important;
-          }
-
-          /* Main container for the sheets */
-          .pdf-container {
-            display: block !important;
-            position: relative !important;
-            width: 100% !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            background: white !important;
-            overflow: visible !important;
-          }
-
-          .a4-sheet {
-            display: block !important;
-            width: 210mm !important;
-            height: 295.5mm !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            break-after: page !important;
-            break-before: page !important;
-            break-inside: avoid !important;
-            box-sizing: border-box !important;
-            background: white !important;
-            position: relative !important;
-            overflow: hidden !important;
-          }
-
-          /* Chrome-specific block fix */
-          @media screen and (-webkit-min-device-pixel-ratio:0) {
-            .a4-sheet {
-              height: 293mm !important;
-              page-break-after: always !important;
-            }
-          }
-
-          .a4-sheet:first-child {
-            break-before: avoid !important;
-            page-break-before: avoid !important;
-          }
-
-          .a4-sheet:last-child {
-            break-after: avoid !important;
-            page-break-after: avoid !important;
-          }
-
-          table, section {
-            break-inside: avoid !important;
-          }
-
-          /* Remove all margins added by browser */
-          @page {
-            size: A4 portrait;
-            margin: 0 !important;
-          }
-
-          * {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            opacity: 1 !important;
-            visibility: visible !important;
-          }
-        }
       `}</style>
     </div>
+  );
+}
+
+export default function Home() {
+  return (
+    <AuthGate>
+      {({ user, signOut }) => <AndexportGenerator userEmail={user.email || ''} onSignOut={signOut} />}
+    </AuthGate>
   );
 }

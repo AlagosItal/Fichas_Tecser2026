@@ -1,20 +1,29 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
-</div>
+# Fichas Técnicas Andexport
 
-# Run and deploy your AI Studio app
+App Next.js que genera fichas técnicas con IA (Gemini), las guarda en Firestore y las exporta a PDF.
 
-This contains everything you need to run your app locally.
+- **Editor** (`/`): solo para el equipo autorizado (inicio de sesión con correo y contraseña de Firebase).
+- **Vista pública** (`/ver/<código>`): los clientes abren la ficha sin cuenta.
+- **IA** (`/api/generate`): exige sesión del equipo y lee los enlaces pegados antes de consultar a Gemini.
 
-View your app in AI Studio: https://ai.studio/apps/78e76ac9-30db-404e-b05a-136ff66ff940
+## Variables de entorno
 
-## Run Locally
+Ver `.env.example`. En Vercel: `NEXT_PUBLIC_FIREBASE_*`, `GEMINI_API_KEY` y `TEAM_EMAILS`
+(correos separados por coma; deben ser los mismos de `firestore.rules`).
 
-**Prerequisites:**  Node.js
+## Puesta en marcha del inicio de sesión (orden importante)
 
+1. Firebase → Authentication: activar *Correo electrónico/contraseña*, crear los usuarios y desactivar el registro.
+2. Vercel: agregar `TEAM_EMAILS` (Production y Preview).
+3. Publicar este código y comprobar que ambas personas pueden entrar y guardar.
+4. **Solo después**: publicar `firestore.rules` en Firebase. Si se publican antes, la versión anterior de la app deja de guardar.
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Al cambiar el equipo, actualizar `TEAM_EMAILS` en Vercel **y** la lista en `firestore.rules`.
+
+## Desarrollo
+
+```
+npm install
+cp .env.example .env.local   # completar valores
+npm run dev
+```

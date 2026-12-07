@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /fichas/{id} {
+      function esDelEquipo() {
+        return request.auth != null
+          && request.auth.token.email in ['alagos@italzip.com', 'nmorales@andexport.com'];
+      }
+      // Los clientes abren /ver/<id> sin cuenta (lectura de una ficha por su id)
+      allow get: if true;
+      // Solo el equipo lista, crea, edita y borra
+      allow list, create, update, delete: if esDelEquipo();
+    }
+  }
+}

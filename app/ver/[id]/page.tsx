@@ -3,6 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '@/lib/firebase';
 import { doc, getDoc } from 'firebase/firestore';
+import { fitSheetsToPage, resetSheetsFit } from '@/lib/print-fit';
+import { isHttpUrl, normalizeSheet } from '@/lib/sheet';
 import { 
   FileText, 
   Link as LinkIcon, 
@@ -21,6 +23,7 @@ export default function ClientView() {
   const params = useParams();
   const id = params.id as string;
   const [sheet, setSheet] = useState<any>(null);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [selectedImage, setSelectedImage] = useState<string | null>(null);
 
@@ -31,10 +34,13 @@ export default function ClientView() {
         const docRef = doc(db, "fichas", id);
         const docSnap = await getDoc(docRef);
         if (docSnap.exists()) {
-          setSheet(docSnap.data());
+          const data = docSnap.data();
+          // Completa campos faltantes para que la vista nunca falle
+          setSheet({ ...normalizeSheet(data), productPhotos: Array.isArray(data.productPhotos) ? data.productPhotos : [], specTablePhoto: data.specTablePhoto || null, brandLogo: data.brandLogo || null });
         }
       } catch (error) {
         console.error("Error loading ficha:", error);
+        setLoadError(true);
       } finally {
         setLoading(false);
       }
@@ -63,8 +69,8 @@ export default function ClientView() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-8">
         <div className="text-center">
-          <h1 className="text-2xl font-black text-slate-800 mb-2 uppercase">Ficha no encontrada</h1>
-          <p className="text-slate-500">El link que has seguido parece no ser válido o la ficha ha sido eliminada.</p>
+          <h1 className="text-2xl font-black text-slate-800 mb-2 uppercase">{loadError ? 'No se pudo cargar la ficha' : 'Ficha no encontrada'}</h1>
+          <p className="text-slate-500">{loadError ? 'Hubo un problema de conexión. Recarga la página para intentarlo de nuevo.' : 'El link que has seguido parece no ser válido o la ficha ha sido eliminada.'}</p>
         </div>
       </div>
     );
@@ -72,7 +78,7 @@ export default function ClientView() {
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col items-center py-12 px-4 md:px-8 antialiased scroll-smooth">
-      <div className="max-w-[210mm] w-full flex flex-col items-center gap-12">
+      <div className="pdf-container max-w-[210mm] w-full flex flex-col items-center gap-12">
         
         {/* Banner Informativo */}
         <div className="w-full bg-white p-6 rounded-[24px] border border-slate-200 flex flex-col md:flex-row items-center justify-between gap-6 shadow-sm no-print">
@@ -86,7 +92,12 @@ export default function ClientView() {
               </div>
            </div>
            <button 
-            onClick={() => window.print()}
+            onClick={() => {
+              fitSheetsToPage();
+              const restore = () => { resetSheetsFit(); window.removeEventListener('afterprint', restore); };
+              window.addEventListener('afterprint', restore);
+              setTimeout(() => window.print(), 150);
+            }}
             className="px-8 py-4 bg-slate-900 text-white rounded-2xl text-xs font-bold flex items-center justify-center gap-3 hover:bg-black transition-all active:scale-95 uppercase tracking-widest"
            >
              <Printer className="w-4 h-4" /> Imprimir / PDF
@@ -99,7 +110,7 @@ export default function ClientView() {
             <header className="flex justify-between items-start border-b-4 border-[#c41e24] pb-4 mb-8">
               <div className="flex flex-col items-start gap-2">
                 <img 
-                  src="https://mcusercontent.com/e74807a9562151fbd59303189/images/db4de867-1e35-4282-fd6f-842fb3cd6503.png" 
+                  src="/andexport-logo.png" 
                   alt="Andexport Logo" 
                   className="h-16 w-auto object-contain"
                 />
@@ -135,7 +146,7 @@ export default function ClientView() {
                 <div className="flex flex-col gap-4">
                   <div 
                     className="w-[200px] h-[200px] border border-slate-100 bg-white rounded-xl overflow-hidden relative shadow-sm shrink-0 flex items-center justify-center p-2 cursor-zoom-in"
-                    onClick={() => setSelectedImage(sheet.productPhotos[0])}
+                    onClick={() => sheet.productPhotos?.[0] && setSelectedImage(sheet.productPhotos[0])}
                   >
                     {sheet.productPhotos?.[0] ? (
                       <img src={sheet.productPhotos[0]} alt="Producto" className="max-w-full max-h-full object-contain hover:scale-105 transition-transform" />
@@ -195,7 +206,7 @@ export default function ClientView() {
             <header className="flex justify-between items-start mb-6">
               <div className="flex flex-col items-start">
                 <img 
-                  src="https://mcusercontent.com/e74807a9562151fbd59303189/images/db4de867-1e35-4282-fd6f-842fb3cd6503.png" 
+                  src="/andexport-logo.png" 
                   alt="Andexport Logo" 
                   className="h-12 w-auto object-contain mb-2"
                 />
@@ -275,11 +286,11 @@ export default function ClientView() {
                 <div className="h-[2px] flex-1 bg-slate-100"></div>
               </div>
               <div className="grid grid-cols-2 gap-6">
-                 {sheet.pagina3.recursos.map((res: any, i: number) => (
-                   <a 
-                    href={res.url} 
-                    target="_blank" 
-                    rel="noopener noreferrer" 
+                 {sheet.pagina3.recursos.map((res: any, i: number) => {
+                  const Tag: any = isHttpUrl(res.url) ? 'a' : 'div';
+                  return (
+                   <Tag
+                    {...(isHttpUrl(res.url) ? { href: res.url, target: '_blank', rel: 'noopener noreferrer' } : {})}
                     key={i} 
                     className="flex items-start gap-4 p-6 bg-slate-50 rounded-2xl border border-slate-200 hover:border-[#c41e24] transition-all cursor-pointer group/link"
                    >
@@ -290,12 +301,11 @@ export default function ClientView() {
                         <h4 className="text-xs font-black text-slate-800 uppercase mb-1">{res.titulo}</h4>
                         <p className="text-[10px] text-slate-400 font-mono truncate w-full">{res.url}</p>
                       </div>
-                   </a>
-                 ))}
+                   </Tag>
+                  );
+                 })}
                  <a 
-                  href={sheet.catalogoUrl || "#"} 
-                  target="_blank" 
-                  rel="noopener noreferrer" 
+                  {...(isHttpUrl(sheet.catalogoUrl) ? { href: sheet.catalogoUrl, target: '_blank', rel: 'noopener noreferrer' } : {})}
                   className="flex items-start gap-4 p-6 bg-[#c41e24] rounded-2xl text-white shadow-xl shadow-red-900/10 hover:bg-[#a81a1f] transition-all"
                  >
                     <div className="bg-white p-3 rounded-xl shadow-sm">
@@ -357,7 +367,7 @@ export default function ClientView() {
                   className="flex-1 flex items-center justify-center p-4 border-2 border-dashed border-slate-100 rounded-3xl cursor-zoom-in hover:border-[#c41e24] transition-all bg-slate-50/30"
                   onClick={() => setSelectedImage(photo)}
                 >
-                  <img src={photo} alt={`Detalle ${idx}`} className="max-w-full max-h-full object-contain rounded-xl" />
+                  <img src={photo} alt={`Detalle ${idx}`} className="sheet-photo max-w-full max-h-full object-contain rounded-xl" />
                 </div>
                 <footer className="mt-10 pt-8 border-t border-slate-100 flex justify-between text-[9px] text-slate-400 font-bold uppercase tracking-widest">
                   <span>Aeropuerto Norte 9627. Parque de Negocios ENEA. Pudahuel. Santiago - Chile.</span>
@@ -380,7 +390,7 @@ export default function ClientView() {
                 className="flex-1 flex items-center justify-center p-4 border-2 border-dashed border-slate-100 rounded-3xl cursor-zoom-in hover:border-[#c41e24] transition-all bg-slate-50/30"
                 onClick={() => setSelectedImage(sheet.specTablePhoto)}
               >
-                <img src={sheet.specTablePhoto} alt="Tabla de Especificaciones" className="max-w-full max-h-full object-contain rounded-xl" />
+                <img src={sheet.specTablePhoto} alt="Tabla de Especificaciones" className="sheet-photo max-w-full max-h-full object-contain rounded-xl" />
               </div>
               <footer className="mt-10 pt-8 border-t border-slate-100 flex justify-between text-[9px] text-slate-400 font-bold uppercase tracking-widest">
                 <span>Aeropuerto Norte 9627. Parque de Negocios ENEA. Pudahuel. Santiago - Chile.</span>
@@ -426,69 +436,6 @@ export default function ClientView() {
             width: 210mm;
             min-height: 297mm;
             margin-bottom: 2rem;
-          }
-        }
-
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 0 !important;
-          }
-
-          html, body {
-            margin: 0 !important;
-            padding: 0 !important;
-            background: white !important;
-            height: auto !important;
-            overflow: visible !important;
-          }
-
-          * {
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-            opacity: 1 !important;
-            visibility: visible !important;
-          }
-
-          .no-print {
-            display: none !important;
-            visibility: hidden !important;
-          }
-
-          .a4-sheet {
-            display: block !important;
-            width: 210mm !important;
-            height: auto !important;
-            min-height: 297mm !important;
-            max-height: none !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            break-after: page !important;
-            break-before: page !important;
-            break-inside: avoid !important;
-            box-sizing: border-box !important;
-            background: white !important;
-            position: relative !important;
-            overflow: visible !important;
-            opacity: 1 !important;
-            visibility: visible !important;
-          }
-
-          .a4-sheet > div {
-            height: auto !important;
-            min-height: 297mm !important;
-            max-height: none !important;
-            overflow: visible !important;
-          }
-
-          .a4-sheet:first-child {
-            break-before: avoid !important;
-            page-break-before: avoid !important;
-          }
-
-          .a4-sheet:last-child {
-            break-after: avoid !important;
-            page-break-after: avoid !important;
           }
         }
       `}</style>
