@@ -33,7 +33,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const apiKey = process.env.GEMINI_API_KEY;
+    // Preferir GEMINI_API_KEY (solo servidor). Se mantiene NEXT_PUBLIC_GEMINI_API_KEY como respaldo
+    // porque hoy es la variable configurada en Vercel, pero esa se expone en el navegador:
+    // conviene migrarla a GEMINI_API_KEY y borrar la pública.
+    const apiKey = process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY;
 
     if (!apiKey) {
       return NextResponse.json(
