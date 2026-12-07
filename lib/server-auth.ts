@@ -52,7 +52,7 @@ export async function verifyTeamRequest(req: NextRequest): Promise<TeamAuthResul
     const data = await res.json();
     const user = data?.users?.[0];
     const email = String(user?.email || '').toLowerCase();
-    if (!email || user?.disabled) {
+    if (!email || user?.disabled || user?.emailVerified !== true) {
       return { ok: false, status: 401, error: 'Sesión inválida.' };
     }
     if (!team.includes(email)) {

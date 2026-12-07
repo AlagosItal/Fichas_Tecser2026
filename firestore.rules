@@ -4,6 +4,7 @@ service cloud.firestore {
     match /fichas/{id} {
       function esDelEquipo() {
         return request.auth != null
+          && request.auth.token.email_verified == true
           && request.auth.token.email in ['alagos@italzip.com', 'nmorales@andexport.com'];
       }
       // Los clientes abren /ver/<id> sin cuenta (lectura de una ficha por su id)

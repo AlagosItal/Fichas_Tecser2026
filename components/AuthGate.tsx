@@ -2,9 +2,10 @@
 
 import React, { useEffect, useState } from 'react';
 import {
+  GoogleAuthProvider,
   onAuthStateChanged,
-  signInWithEmailAndPassword,
-  sendPasswordResetEmail,
+  signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User
 } from 'firebase/auth';
@@ -15,19 +16,17 @@ type Status = 'loading' | 'signedOut' | 'checking' | 'forbidden' | 'ready';
 
 function friendlyError(code: string): string {
   switch (code) {
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-    case 'auth/invalid-email':
-      return 'Correo o contraseña incorrectos.';
-    case 'auth/too-many-requests':
-      return 'Demasiados intentos. Espera unos minutos o restablece tu contraseña.';
-    case 'auth/user-disabled':
-      return 'Esta cuenta está deshabilitada.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Se cerró la ventana de Google antes de terminar. Inténtalo de nuevo.';
+    case 'auth/unauthorized-domain':
+      return 'Este dominio no está autorizado en Firebase (Authentication → Configuración → Dominios autorizados).';
+    case 'auth/operation-not-allowed':
+      return 'El acceso con Google no está activado en Firebase.';
     case 'auth/network-request-failed':
       return 'Sin conexión. Revisa tu internet e inténtalo de nuevo.';
-    case 'auth/operation-not-allowed':
-      return 'El acceso con correo y contraseña no está activado en Firebase.';
+    case 'auth/user-disabled':
+      return 'Esta cuenta está deshabilitada.';
     default:
       return 'No se pudo iniciar sesión. Inténtalo de nuevo.';
   }
@@ -47,11 +46,8 @@ export default function AuthGate({
 }) {
   const [status, setStatus] = useState<Status>('loading');
   const [user, setUser] = useState<User | null>(null);
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [info, setInfo] = useState('');
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (u) => {
@@ -82,34 +78,28 @@ export default function AuthGate({
     return () => unsubscribe();
   }, []);
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleGoogleLogin = async () => {
     setError('');
-    setInfo('');
     setBusy(true);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
-      setPassword('');
+      await signInWithPopup(auth, provider);
     } catch (err: any) {
-      setError(friendlyError(err?.code || ''));
+      if (err?.code === 'auth/popup-blocked') {
+        // El navegador bloqueó la ventana emergente: usar redirección
+        try {
+          await signInWithRedirect(auth, provider);
+          return;
+        } catch (e: any) {
+          setError(friendlyError(e?.code || ''));
+        }
+      } else {
+        setError(friendlyError(err?.code || ''));
+      }
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleReset = async () => {
-    setError('');
-    setInfo('');
-    if (!email.trim()) {
-      setError('Escribe tu correo y vuelve a presionar "Olvidé mi contraseña".');
-      return;
-    }
-    try {
-      await sendPasswordResetEmail(auth, email.trim());
-    } catch {
-      /* Por seguridad no se revela si el correo existe. */
-    }
-    setInfo('Si el correo está registrado, recibirás un mensaje para crear una nueva contraseña.');
   };
 
   if (status === 'loading' || status === 'checking') {
@@ -148,10 +138,7 @@ export default function AuthGate({
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
-      <form
-        onSubmit={handleLogin}
-        className="bg-white rounded-3xl shadow-xl border border-slate-200 p-10 max-w-md w-full"
-      >
+      <div className="bg-white rounded-3xl shadow-xl border border-slate-200 p-10 max-w-md w-full">
         <div className="flex items-center gap-3 mb-8">
           <div className="w-10 h-10 bg-[#c41e24] rounded-lg flex items-center justify-center rotate-3 shadow-md">
             <Sparkles className="text-white w-6 h-6" />
@@ -162,44 +149,19 @@ export default function AuthGate({
           </div>
         </div>
 
-        <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 pl-1">Correo</label>
-        <input
-          type="email"
-          autoComplete="username"
-          required
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          className="w-full p-4 mb-5 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none focus:ring-4 focus:ring-[#c41e24]/10 focus:border-[#c41e24]"
-        />
-
-        <label className="block text-xs font-bold text-slate-500 uppercase tracking-widest mb-2 pl-1">Contraseña</label>
-        <input
-          type="password"
-          autoComplete="current-password"
-          required
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="w-full p-4 mb-5 bg-slate-50 border border-slate-200 rounded-2xl text-sm outline-none focus:ring-4 focus:ring-[#c41e24]/10 focus:border-[#c41e24]"
-        />
+        <p className="text-sm text-slate-500 mb-6">Ingresa con tu cuenta de Google autorizada.</p>
 
         {error && <p role="alert" className="text-sm text-red-600 font-semibold mb-4">{error}</p>}
-        {info && <p role="status" className="text-sm text-emerald-700 font-semibold mb-4">{info}</p>}
 
         <button
-          type="submit"
-          disabled={busy}
-          className="w-full py-4 bg-[#c41e24] text-white rounded-2xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-[#a81a1f] disabled:opacity-60 transition-all"
-        >
-          {busy && <Loader2 className="w-4 h-4 animate-spin" />} Ingresar
-        </button>
-        <button
           type="button"
-          onClick={handleReset}
-          className="w-full mt-4 text-xs font-bold text-slate-400 hover:text-slate-600 uppercase tracking-widest"
+          onClick={handleGoogleLogin}
+          disabled={busy}
+          className="w-full py-4 bg-slate-900 text-white rounded-2xl text-xs font-black uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-black disabled:opacity-60 transition-all"
         >
-          Olvidé mi contraseña
+          {busy && <Loader2 className="w-4 h-4 animate-spin" />} Iniciar sesión con Google
         </button>
-      </form>
+      </div>
     </div>
   );
 }
